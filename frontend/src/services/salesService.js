@@ -1,5 +1,6 @@
 import { supabase } from '../supabase';
 import { terminalService } from './terminalService';
+import { localApi } from './localApi';
 
 export const salesService = {
     // Crear una nueva venta usando el RPC optimizado
@@ -96,7 +97,23 @@ export const salesService = {
         }
 
         // Llamada única al RPC optimizado (Transacción atómica en DB)
-        const { data: sale, error: rpcError } = await supabase.rpc(rpcName, rpcParams);
+        let sale, rpcError;
+        try {
+          const result = await supabase.rpc(rpcName, rpcParams);
+          sale = result.data;
+          rpcError = result.error;
+        } catch (networkErr) {
+          console.warn('[salesService] Error de red al crear venta, guardando localmente:', networkErr.message);
+          const localSale = await localApi.createSale({
+            ...saleData,
+            items: itemsJson,
+            payments: paymentsJson,
+            terminal_id: terminalId,
+            terminal_name: terminalService.getTerminalName() || 'Terminal',
+            folio: `LOCAL-${Date.now()}`
+          });
+          return localSale;
+        }
 
         if (rpcError) throw rpcError;
 

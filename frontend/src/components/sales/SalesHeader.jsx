@@ -57,11 +57,30 @@ export const SalesHeader = ({ onOpenReportModal }) => {
         {/* Right: Actions */}
         <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto scrollbar-hide flex-shrink-0">
           <button
-            onClick={() => {
+            onClick={async () => {
               const terminalId = terminalService.getTerminalId();
               const taxPct = user?.tax_percentage || 16;
+
+              // En Electron: usar IPC para abrir ventana controlada en segunda pantalla
+              if (window.electronAPI?.isElectron) {
+                const result = await window.electronAPI.openCustomerDisplay({
+                  userId: user?.id,
+                  sessionId: cashSession?.id,
+                  terminalId: terminalId || '',
+                  taxPercentage: taxPct
+                });
+                if (!result?.ok && result?.hasSecondDisplay === false) {
+                  alert('No se detectó una segunda pantalla conectada.');
+                }
+                return;
+              }
+
+              // En web: usar window.open como fallback
               const url = `${window.location.origin}${window.location.pathname}#/customer-display?u=${user?.id}&s=${cashSession?.id}&t=${terminalId || ""}&tp=${taxPct}`;
-              window.open(url, "_blank", "width=1024,height=768");
+              const popup = window.open(url, "_blank", "width=1024,height=768");
+              if (!popup) {
+                alert('No se pudo abrir la pantalla del cliente.\n\nPosiblemente el popup esté bloqueado. Permita popups para este sitio e inténtelo de nuevo.');
+              }
             }}
             className="header-action-btn monitor flex-shrink-0"
             title="Pantalla del Cliente"

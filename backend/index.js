@@ -39,6 +39,25 @@ const User = require('./models/User');
 require('./models/SystemLog');
 require('./models/Terminal'); // <--- Registro de terminales
 
+// Modelos offline para operacion sin internet
+const { OfflineProduct } = require('./models/OfflineProduct');
+const { OfflineSale } = require('./models/OfflineSale');
+const { OfflineSaleItem } = require('./models/OfflineSaleItem');
+const { OfflineSalePayment } = require('./models/OfflineSalePayment');
+const { OfflineStaff } = require('./models/OfflineStaff');
+const { OfflineCashSession } = require('./models/OfflineCashSession');
+const { OfflineCashMovement } = require('./models/OfflineCashMovement');
+const { OfflineLicense } = require('./models/OfflineLicense');
+const { OfflineFolioCounter } = require('./models/OfflineFolioCounter');
+const { OfflineSyncQueue } = require('./models/OfflineSyncQueue');
+
+// Asociaciones entre modelos offline
+OfflineSale.hasMany(OfflineSaleItem, { foreignKey: 'offline_sale_id', as: 'items' });
+OfflineSaleItem.belongsTo(OfflineSale, { foreignKey: 'offline_sale_id' });
+
+OfflineSale.hasMany(OfflineSalePayment, { foreignKey: 'offline_sale_id', as: 'payments' });
+OfflineSalePayment.belongsTo(OfflineSale, { foreignKey: 'offline_sale_id' });
+
 // Crear la app de Express
 const app = express();
 
@@ -158,11 +177,13 @@ const productRoutes = require('./routes/productRoutes');
 const saleRoutes = require('./routes/saleRoutes');
 const userRoutes = require('./routes/userRoutes');
 const adminRoutes = require('./routes/adminRoutes'); // <--- Nueva ruta
+const offlineRoutes = require('./routes/offlineRoutes'); // <--- Rutas offline
 
 app.use('/api/products', productRoutes);
 app.use('/api/sales', saleRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/admin', adminRoutes); // <--- Nueva ruta
+app.use('/api/offline', offlineRoutes); // <--- Rutas offline
 
 app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });

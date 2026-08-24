@@ -5,7 +5,15 @@ const APP_ASSETS = [
   "./default.jpg"
 ];
 
+// Detectar si estamos bajo protocolo file:// (Electron en producción)
+const IS_FILE_PROTOCOL = self.location.protocol === "file:";
+
 self.addEventListener("install", (event) => {
+  if (IS_FILE_PROTOCOL) {
+    console.warn("[SW] Protocolo file:// detectado, deshabilitando Service Worker.");
+    self.skipWaiting();
+    return;
+  }
   event.waitUntil(
     caches
       .open(CACHE_VERSION)
@@ -15,6 +23,11 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
+  if (IS_FILE_PROTOCOL) {
+    // Auto-desregistrar el SW bajo protocolo file://
+    self.registration.unregister();
+    return;
+  }
   event.waitUntil(
     caches
       .keys()
@@ -30,6 +43,9 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  // Bajo protocolo file://, no interceptar nada
+  if (IS_FILE_PROTOCOL) return;
+
   const { request } = event;
 
   if (request.method !== "GET") return;

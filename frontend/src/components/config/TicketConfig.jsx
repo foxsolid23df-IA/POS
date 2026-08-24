@@ -53,7 +53,7 @@ export const TicketConfig = () => {
   const [saving, setSaving] = useState(false);
   const [printMode, setPrintMode] = useState(() => printerService.getTicketPrintMode());
   const fileInputRef = useRef(null);
-  const [displayAssignment, setDisplayAssignment] = useState({ cashierDisplayIndex: 0, clientDisplayIndex: 1 });
+  const [displayAssignment, setDisplayAssignment] = useState({ cashierDisplayIndex: 0, clientDisplayIndex: 1, autoDetectCustomerDisplay: true });
   const [availableDisplays, setAvailableDisplays] = useState([]);
   const [savingDisplays, setSavingDisplays] = useState(false);
 
@@ -680,7 +680,7 @@ export const TicketConfig = () => {
                 <select
                   value={displayAssignment.clientDisplayIndex}
                   onChange={(e) => handleDisplayChange('clientDisplayIndex', parseInt(e.target.value))}
-                  disabled={availableDisplays.length < 2}
+                  disabled={availableDisplays.length < 2 || displayAssignment.autoDetectCustomerDisplay}
                   className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2 text-sm text-slate-900 dark:text-white disabled:opacity-50"
                 >
                   {availableDisplays.map((d) => (
@@ -692,7 +692,9 @@ export const TicketConfig = () => {
                 <p className="text-xs text-slate-500 mt-2">
                   {availableDisplays.length < 2
                     ? 'Conecta una segunda pantalla para habilitar'
-                    : 'Pantalla orientada al cliente'}
+                    : displayAssignment.autoDetectCustomerDisplay
+                      ? 'Auto-detectada: se usará la pantalla de mayor resolución'
+                      : 'Pantalla orientada al cliente'}
                 </p>
               </div>
             </div>
@@ -716,6 +718,32 @@ export const TicketConfig = () => {
                   className="sr-only peer"
                 />
                 <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-emerald-500"></div>
+              </label>
+            </div>
+
+            {/* Toggle auto-detección */}
+            <div className="mt-4 flex items-center justify-between p-4 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-200 dark:border-blue-800 shadow-sm">
+              <div className="flex-1 mr-4">
+                <span className="text-sm font-bold text-slate-700 dark:text-slate-300 block">
+                  Auto-detectar pantalla del cliente
+                </span>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Selecciona automáticamente la pantalla secundaria de mayor resolución para el cliente.
+                </p>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                <input
+                  type="checkbox"
+                  checked={displayAssignment.autoDetectCustomerDisplay ?? true}
+                  onChange={(e) => {
+                    setDisplayAssignment(prev => ({
+                      ...prev,
+                      autoDetectCustomerDisplay: e.target.checked
+                    }));
+                  }}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-blue-500"></div>
               </label>
             </div>
 

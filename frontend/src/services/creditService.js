@@ -80,7 +80,7 @@ export const creditService = {
 
     const { data: sales, error: salesError } = await supabase
       .from('sales')
-      .select('*')
+      .select('*, sale_items(*)')
       .eq('user_id', userId)
       .eq('customer_id', customerId)
       .neq('sale_type', 'contado')
@@ -156,7 +156,7 @@ export const creditService = {
     const userId = await getCurrentUserId();
     const { data, error } = await supabase
       .from('sales')
-      .select('*')
+      .select('*, sale_items(*)')
       .eq('user_id', userId)
       .eq('customer_id', customerId)
       .in('credit_status', ['pendiente', 'parcial'])

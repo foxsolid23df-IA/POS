@@ -22,16 +22,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     openCustomerDisplay: (params) => ipcRenderer.invoke('open-customer-display', params),
     closeCustomerDisplay: () => ipcRenderer.invoke('close-customer-display'),
     getCustomerDisplayStatus: () => ipcRenderer.invoke('get-customer-display-status'),
+    validateCustomerDisplayToken: (params) => ipcRenderer.invoke('validate-customer-display-token', params),
     onAutoOpenCustomerDisplay: (callback) => {
         if (typeof callback !== 'function') return () => {};
         const listener = () => callback();
-        ipcRenderer.on('auto-open-customer-display', listener);
-        return () => ipcRenderer.removeListener('auto-open-customer-display', listener);
+        ipcRenderer.on('app-ready-for-customer-display', listener);
+        return () => ipcRenderer.removeListener('app-ready-for-customer-display', listener);
     },
     hasSecondDisplay: () => ipcRenderer.invoke('has-second-display'),
 
     // Configuración de pantallas
     getAvailableDisplays: () => ipcRenderer.invoke('get-available-displays'),
+    getBestCustomerDisplay: () => ipcRenderer.invoke('get-best-customer-display'),
     getDisplayAssignment: () => ipcRenderer.invoke('get-display-assignment'),
     setDisplayAssignment: (assignment) => ipcRenderer.invoke('set-display-assignment', assignment),
 

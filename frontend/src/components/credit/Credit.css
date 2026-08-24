@@ -358,6 +358,94 @@ html.dark .credit-notes-box {
 }
 .cta-btn:hover { background: #047857; }
 
+/* Filas expandibles de ventas a credito */
+.credit-inner-table tr.sale-row {
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.credit-inner-table tr.sale-row:hover td { background: #eff6ff; }
+html.dark .credit-inner-table tr.sale-row:hover td { background: #1e3a5f; }
+.credit-inner-table tr.sale-row.expanded td { background: #f0f7ff; }
+html.dark .credit-inner-table tr.sale-row.expanded td { background: #17293f; }
+.sale-folio {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  font-weight: 600;
+}
+.sale-folio .expand-icon {
+  font-size: 1.1rem;
+  color: #94a3b8;
+  transition: transform 0.2s ease;
+}
+.sale-folio .expand-icon.open { transform: rotate(180deg); }
+.credit-inner-table tr.sale-detail-row td {
+  padding: 0;
+  border-bottom: 1px solid #e2e8f0;
+}
+html.dark .credit-inner-table tr.sale-detail-row td { border-color: #334155; }
+.sale-detail-box {
+  padding: 0.75rem 1rem;
+  background: #f8fafc;
+  border-radius: 0.5rem;
+  margin: 0.25rem 0.5rem 0.75rem;
+}
+html.dark .sale-detail-box { background: #0f172a; }
+.sale-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+  margin-bottom: 0.5rem;
+}
+html.dark .sale-detail-title { color: #94a3b8; }
+.sale-detail-title .material-symbols-outlined { font-size: 1.1rem; color: #3b82f6; }
+.sale-items-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.sale-items-table th {
+  text-align: left;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #94a3b8;
+  border-bottom: 1px solid #e2e8f0;
+}
+html.dark .sale-items-table th { border-color: #334155; }
+.sale-items-table th:nth-child(2),
+.sale-items-table td:nth-child(2) { text-align: center; }
+.sale-items-table th:nth-child(3),
+.sale-items-table td:nth-child(3),
+.sale-items-table th:nth-child(4),
+.sale-items-table td:nth-child(4) { text-align: right; }
+.sale-items-table td {
+  padding: 0.35rem 0.5rem;
+  font-size: 0.82rem;
+  color: #334155;
+  border-bottom: 1px solid #f1f5f9;
+}
+html.dark .sale-items-table td { color: #e2e8f0; border-color: #1e293b; }
+.sale-items-table tr.sale-items-total td {
+  font-weight: 800;
+  color: #0f172a;
+  border-top: 2px solid #e2e8f0;
+  border-bottom: none;
+  padding-top: 0.5rem;
+}
+html.dark .sale-items-table tr.sale-items-total td { color: #f1f5f9; border-color: #334155; }
+.sale-detail-empty {
+  padding: 0.75rem 1rem;
+  font-size: 0.82rem;
+  color: #94a3b8;
+  font-style: italic;
+}
+
 @media (max-width: 900px) {
   .credit-summary-cards { grid-template-columns: repeat(2, 1fr); }
   .credit-two-columns { grid-template-columns: 1fr; }

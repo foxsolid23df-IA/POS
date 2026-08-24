@@ -6,6 +6,7 @@ import './Credit.css';
 export const CustomerCreditCard = ({ customerId, onBack, onPayment, onRefresh }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [expandedSaleId, setExpandedSaleId] = useState(null);
 
   useEffect(() => {
     const load = async () => {
@@ -89,21 +90,76 @@ export const CustomerCreditCard = ({ customerId, onBack, onPayment, onRefresh })
                   </tr>
                 </thead>
                 <tbody>
-                  {sales.map(s => (
-                    <tr key={s.id}>
-                      <td>{formatearFecha(s.created_at)}</td>
-                      <td>V-{s.id}</td>
-                      <td className="td-money">{formatearDinero(s.total)}</td>
-                      <td className="td-money">{formatearDinero(s.paid_amount || 0)}</td>
-                      <td className="td-money">{formatearDinero(s.balance || 0)}</td>
-                      <td>{s.due_date ? formatearFecha(s.due_date) : '---'}</td>
-                      <td>
-                        <span className={`status-badge ${s.credit_status === 'pagado' ? 'ok' : s.credit_status === 'vencido' ? 'overdue' : 'warning'}`}>
-                          {s.credit_status?.toUpperCase() || 'PENDIENTE'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {sales.map(s => {
+                    const items = s.sale_items || [];
+                    const expanded = expandedSaleId === s.id;
+                    return (
+                      <React.Fragment key={s.id}>
+                        <tr
+                          className={`sale-row ${expanded ? 'expanded' : ''}`}
+                          onClick={() => setExpandedSaleId(expanded ? null : s.id)}
+                          title="Clic para ver los productos de esta venta"
+                        >
+                          <td>{formatearFecha(s.created_at)}</td>
+                          <td>
+                            <span className="sale-folio">
+                              <span className={`material-symbols-outlined expand-icon ${expanded ? 'open' : ''}`}>expand_more</span>
+                              V-{s.id}
+                            </span>
+                          </td>
+                          <td className="td-money">{formatearDinero(s.total)}</td>
+                          <td className="td-money">{formatearDinero(s.paid_amount || 0)}</td>
+                          <td className="td-money">{formatearDinero(s.balance || 0)}</td>
+                          <td>{s.due_date ? formatearFecha(s.due_date) : '---'}</td>
+                          <td>
+                            <span className={`status-badge ${s.credit_status === 'pagado' ? 'ok' : s.credit_status === 'vencido' ? 'overdue' : 'warning'}`}>
+                              {s.credit_status?.toUpperCase() || 'PENDIENTE'}
+                            </span>
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr className="sale-detail-row">
+                            <td colSpan={7}>
+                              {items.length === 0 ? (
+                                <div className="sale-detail-empty">Sin productos registrados para esta venta</div>
+                              ) : (
+                                <div className="sale-detail-box">
+                                  <div className="sale-detail-title">
+                                    <span className="material-symbols-outlined">shopping_cart</span>
+                                    Productos de la venta V-{s.id}
+                                  </div>
+                                  <table className="sale-items-table">
+                                    <thead>
+                                      <tr>
+                                        <th>Artículo</th>
+                                        <th>Cant.</th>
+                                        <th>Precio</th>
+                                        <th>Total</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {items.map(it => (
+                                        <tr key={it.id}>
+                                          <td>{it.product_name}</td>
+                                          <td>{it.quantity}</td>
+                                          <td className="td-money">{formatearDinero(it.price)}</td>
+                                          <td className="td-money">{formatearDinero(it.total)}</td>
+                                        </tr>
+                                      ))}
+                                      <tr className="sale-items-total">
+                                        <td colSpan={3}>Total de la venta</td>
+                                        <td className="td-money">{formatearDinero(s.total)}</td>
+                                      </tr>
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             )}

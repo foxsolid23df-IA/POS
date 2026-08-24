@@ -21,6 +21,8 @@ import { ScrollToTop } from "../components/common/ScrollToTop";
 import { ScrollTopButton } from "../components/common/ScrollTopButton";
 import { ProductProvider } from "../contexts/ProductContext";
 import { SettingsProvider } from "../contexts/SettingsContext";
+import { ConnectivityProvider } from "../contexts/ConnectivityContext";
+import { OfflineBanner } from "../components/common/OfflineBanner";
 import { useAndroidBackButton } from "../hooks/useAndroidBackButton";
 import { useAutoCustomerDisplay } from "../hooks/useAutoCustomerDisplay";
 import { isWebAdminMode } from "../utils/appMode";
@@ -87,10 +89,13 @@ const WebAdminLayout = ({ children }) => {
   return (
     <div className="app-layout web-admin-layout">
       <Sidebar />
-      <main className="main-content web-admin-main">
-        <div className="web-admin-content-frame">{children}</div>
-        <ScrollTopButton />
-      </main>
+      <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+        <OfflineBanner />
+        <main className="main-content web-admin-main">
+          <div className="web-admin-content-frame">{children}</div>
+          <ScrollTopButton />
+        </main>
+      </div>
     </div>
   );
 };
@@ -236,10 +241,13 @@ const DesktopPOSLayout = ({ children }) => {
   return (
     <div className="app-layout">
       <Sidebar />
-      <main className="main-content">
-        {children}
-        <ScrollTopButton />
-      </main>
+      <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+        <OfflineBanner />
+        <main className="main-content">
+          {children}
+          <ScrollTopButton />
+        </main>
+      </div>
     </div>
   );
 };
@@ -280,7 +288,11 @@ export const Routing = () => {
       <Suspense fallback={<div className="loading-screen">Cargando módulo...</div>}>
       <Routes>
         {/* Pantalla Cliente: Independiente de AuthProvider y ProductProvider */}
-        <Route path="/customer-display" element={<CustomerDisplay />} />
+        <Route path="/customer-display" element={
+          <Suspense fallback={<div className="loading-screen" style={{background:'#1e1b4b',color:'#fff'}}>Iniciando pantalla del cliente...</div>}>
+            <CustomerDisplay />
+          </Suspense>
+        } />
 
         {/* Portal de SuperAdministrador: Totalmente Aislado */}
         <Route path="/superadmin" element={<SuperAdminPortal />} />
@@ -290,6 +302,7 @@ export const Routing = () => {
           path="/*"
           element={
             <AuthProvider>
+              <ConnectivityProvider>
               <ProductProvider>
                 <SettingsProvider>
                   <Routes>
@@ -575,6 +588,7 @@ export const Routing = () => {
                   </Routes>
                 </SettingsProvider>
               </ProductProvider>
+              </ConnectivityProvider>
             </AuthProvider>
           }
         />

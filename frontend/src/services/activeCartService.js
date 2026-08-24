@@ -332,7 +332,7 @@ export const activeCartService = {
                 },
                 (payload) => {
                     console.log('Cambio detectado en tiempo real:', payload);
-                    if (!sessionId || !terminalId || payload.new?.terminal_id === terminalId) {
+                    if (!sessionId || payload.new?.session_id === sessionId) {
                         callback(payload.new);
                     }
                 }

@@ -129,13 +129,16 @@ function loadDisplaySettings() {
             const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
             return {
                 cashierDisplayIndex: typeof data.cashierDisplayIndex === 'number' ? data.cashierDisplayIndex : 0,
-                clientDisplayIndex: typeof data.clientDisplayIndex === 'number' ? data.clientDisplayIndex : 1
+                clientDisplayIndex: typeof data.clientDisplayIndex === 'number' ? data.clientDisplayIndex : 1,
+                autoDetectCustomerDisplay: typeof data.autoDetectCustomerDisplay === 'boolean'
+                    ? data.autoDetectCustomerDisplay
+                    : true
             };
         }
     } catch (e) {
         console.warn('[Display] Error al leer settings:', e.message);
     }
-    return { cashierDisplayIndex: 0, clientDisplayIndex: 1 };
+    return { cashierDisplayIndex: 0, clientDisplayIndex: 1, autoDetectCustomerDisplay: true };
 }
 
 function saveDisplaySettings(settings) {
@@ -169,10 +172,45 @@ function getDisplayByIndex(index) {
 // PANTALLA DEL CLIENTE - SEGUNDA PANTALLA
 // ═══════════════════════════════════════════════════════════
 
+// Auto-detectar la mejor pantalla para el cliente (no-primaria más grande)
+function getBestCustomerDisplay() {
+    const displays = screen.getAllDisplays();
+    const secondaryDisplays = displays.filter(d => !d.isPrimary);
+
+    if (secondaryDisplays.length === 0) {
+        console.log('[Display] No hay pantallas secundarias disponibles');
+        return null;
+    }
+
+    if (secondaryDisplays.length === 1) {
+        const d = secondaryDisplays[0];
+        console.log(`[Display] Auto-detectada: ${d.label || d.id} (${d.bounds.width}x${d.bounds.height})`);
+        return d;
+    }
+
+    // Elegir la de mayor resolución (más píxeles totales)
+    const best = secondaryDisplays.reduce((prev, curr) => {
+        const prevPixels = prev.bounds.width * prev.bounds.height;
+        const currPixels = curr.bounds.width * curr.bounds.height;
+        return currPixels > prevPixels ? curr : prev;
+    });
+
+    console.log(`[Display] Auto-detectada mejor pantalla: ${best.label || best.id} (${best.bounds.width}x${best.bounds.height})`);
+    return best;
+}
+
 function getSecondaryDisplay() {
     const settings = loadDisplaySettings();
+
+    // Si auto-detección está habilitada, usar la mejor pantalla automáticamente
+    if (settings.autoDetectCustomerDisplay) {
+        return getBestCustomerDisplay();
+    }
+
+    // Si no, usar el índice manual configurado
     const display = getDisplayByIndex(settings.clientDisplayIndex);
     if (display) return display;
+
     // Fallback: buscar segunda pantalla disponible
     const displays = screen.getAllDisplays();
     return displays.length > 1 ? displays[1] : null;
@@ -205,12 +243,13 @@ function crearVentanaCliente(params) {
             nodeIntegration: false,
             contextIsolation: true,
             webSecurity: true,
-            preload: path.join(__dirname, 'preload.js')
+            preload: path.join(__dirname, 'preload.js'),
+            serviceWorker: false
         },
         title: 'NEXUM POS - Pantalla del Cliente'
     });
 
-    const url = `${frontendUrl}#/customer-display?u=${params.userId}&s=${params.sessionId}&t=${params.terminalId || ''}&tp=${params.taxPercentage || 16}`;
+    const url = `${frontendUrl}#/customer-display?u=${params.userId}&s=${params.sessionId}&t=${params.terminalId || ''}&tp=${params.taxPercentage || 16}&token=${params._token || ''}`;
     customerDisplayWindow.loadURL(url);
 
     customerDisplayWindow.on('closed', () => {
@@ -228,9 +267,41 @@ function cerrarVentanaCliente() {
     }
 }
 
+// ===== TOKEN DE AUTENTICACIÓN PARA PANTALLA DEL CLIENTE =====
+// Tokens temporales válidos por 5 minutos
+const customerDisplayTokens = new Map();
+
+function generateCustomerDisplayToken(userId, sessionId) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = Date.now() + 5 * 60 * 1000; // 5 minutos
+    customerDisplayTokens.set(token, { userId, sessionId, expiresAt });
+    // Limpiar tokens expirados
+    for (const [key, value] of customerDisplayTokens.entries()) {
+        if (value.expiresAt < Date.now()) customerDisplayTokens.delete(key);
+    }
+    return token;
+}
+
+function validateCustomerDisplayToken(token, userId, sessionId) {
+    if (!token) return false;
+    const data = customerDisplayTokens.get(token);
+    if (!data) return false;
+    if (data.expiresAt < Date.now()) {
+        customerDisplayTokens.delete(token);
+        return false;
+    }
+    if (data.userId !== userId || data.sessionId !== sessionId) return false;
+    // Token de un solo uso
+    customerDisplayTokens.delete(token);
+    return true;
+}
+
 // IPC Handlers para Pantalla del Cliente
 ipcMain.handle('open-customer-display', async (event, params) => {
     try {
+        // Generar token de autenticación
+        const token = generateCustomerDisplayToken(params.userId, params.sessionId);
+        params._token = token;
         const window = crearVentanaCliente(params);
         return { ok: !!window, hasSecondDisplay: getSecondaryDisplay() !== null };
     } catch (error) {
@@ -251,6 +322,10 @@ ipcMain.handle('get-customer-display-status', async () => {
     };
 });
 
+ipcMain.handle('validate-customer-display-token', async (event, { token, userId, sessionId }) => {
+    return validateCustomerDisplayToken(token, userId, sessionId);
+});
+
 ipcMain.handle('has-second-display', async () => {
     return getSecondaryDisplay() !== null;
 });
@@ -263,6 +338,10 @@ ipcMain.handle('get-available-displays', async () => {
     return getAvailableDisplays();
 });
 
+ipcMain.handle('get-best-customer-display', async () => {
+    return getBestCustomerDisplay();
+});
+
 ipcMain.handle('get-display-assignment', async () => {
     return loadDisplaySettings();
 });
@@ -270,7 +349,10 @@ ipcMain.handle('get-display-assignment', async () => {
 ipcMain.handle('set-display-assignment', async (event, assignment) => {
     const settings = {
         cashierDisplayIndex: typeof assignment.cashierDisplayIndex === 'number' ? assignment.cashierDisplayIndex : 0,
-        clientDisplayIndex: typeof assignment.clientDisplayIndex === 'number' ? assignment.clientDisplayIndex : 1
+        clientDisplayIndex: typeof assignment.clientDisplayIndex === 'number' ? assignment.clientDisplayIndex : 1,
+        autoDetectCustomerDisplay: typeof assignment.autoDetectCustomerDisplay === 'boolean'
+            ? assignment.autoDetectCustomerDisplay
+            : true
     };
     saveDisplaySettings(settings);
 
@@ -290,7 +372,10 @@ ipcMain.handle('set-display-assignment', async (event, assignment) => {
 
     // Reposicionar ventana del cliente si está abierta
     if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
-        const display = getDisplayByIndex(settings.clientDisplayIndex);
+        // Si auto-detección está habilitada, usar getSecondaryDisplay() que ya aplica la lógica
+        const display = settings.autoDetectCustomerDisplay
+            ? getSecondaryDisplay()
+            : getDisplayByIndex(settings.clientDisplayIndex);
         if (display) {
             customerDisplayWindow.setBounds({
                 x: display.bounds.x,
@@ -1487,14 +1572,63 @@ ipcMain.handle('updates:install', async () => {
     return { ok: true, currentVersion: app.getVersion() };
 });
 
-// Cuando Electron esté listo
-app.whenReady().then(async () => {
+// ===== SINGLE INSTANCE LOCK =====
+// Prevenir múltiples instancias de la aplicación
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+    console.log('[App] Otra instancia ya está ejecutándose. Cerrando...');
+    app.quit();
+} else {
+    app.on('second-instance', () => {
+        console.log('[App] Segunda instancia detectada, enfocando ventana principal');
+        if (mainWindow) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.focus();
+        }
+    });
+
+    // Cuando Electron esté listo
+    app.whenReady().then(async () => {
     try {
         // Iniciar el backend
         await iniciarBackend();
 
         // Crear la ventana
         crearVentana();
+
+        // ===== LISTENERS DE CAMBIOS DE PANTALLA =====
+        // Detectar cuando se conecta/desconecta una pantalla
+        screen.on('display-added', () => {
+            console.log('[Display] Nueva pantalla detectada');
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('display-changed', { type: 'added' });
+            }
+        });
+
+        screen.on('display-removed', (event, display) => {
+            console.log('[Display] Pantalla desconectada:', display.label || display.id);
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('display-changed', { type: 'removed', display: { id: display.id, label: display.label } });
+            }
+            // Si la pantalla desconectada era la del cliente, cerrar la ventana
+            if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
+                const bounds = customerDisplayWindow.getBounds();
+                if (display && bounds.x === display.bounds.x && bounds.y === display.bounds.y) {
+                    console.log('[Display] La pantalla del cliente fue desconectada, cerrando ventana...');
+                    cerrarVentanaCliente();
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        mainWindow.webContents.send('customer-display-closed-reason', 'display-disconnected');
+                    }
+                }
+            }
+        });
+
+        screen.on('display-metrics-changed', () => {
+            console.log('[Display] Métricas de pantalla cambiadas');
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('display-changed', { type: 'metrics-changed' });
+            }
+        });
 
         app.on('activate', () => {
             if (BrowserWindow.getAllWindows().length === 0) {
@@ -1510,14 +1644,52 @@ app.whenReady().then(async () => {
         app.quit();
     }
 });
+} // Fin del else (gotTheLock)
+
+// ===== LIMPIEZA COMPLETA AL CERRAR =====
+let isQuitting = false;
+
+app.on('before-quit', (event) => {
+    if (isQuitting) return;
+    isQuitting = true;
+    console.log('[App] Cerrando aplicación...');
+
+    // Cerrar ventana del cliente
+    cerrarVentanaCliente();
+
+    // Detener raw print helper
+    stopRawPrintHelper();
+
+    // Detener el servidor backend de forma forzada
+    if (backendProcess) {
+        console.log('[App] Deteniendo servidor backend...');
+        try {
+            backendProcess.kill('SIGKILL');
+        } catch (e) {
+            console.warn('[App] Error al detener backend:', e.message);
+        }
+        backendProcess = null;
+    }
+
+    // Cerrar ventana de print worker
+    if (printWorkerWindow && !printWorkerWindow.isDestroyed()) {
+        printWorkerWindow.close();
+    }
+});
 
 // Cerrar la aplicación cuando todas las ventanas estén cerradas
 app.on('window-all-closed', () => {
     cerrarVentanaCliente();
+
     // Detener el servidor backend
     if (backendProcess) {
-        console.log('🛑 Deteniendo servidor backend...');
-        backendProcess.kill();
+        console.log('[App] Deteniendo servidor backend...');
+        try {
+            backendProcess.kill('SIGKILL');
+        } catch (e) {
+            console.warn('[App] Error al detener backend:', e.message);
+        }
+        backendProcess = null;
     }
 
     if (process.platform !== 'darwin') {
@@ -1530,6 +1702,13 @@ app.on('quit', () => {
     cerrarVentanaCliente();
     stopRawPrintHelper();
     if (backendProcess) {
-        backendProcess.kill();
+        try {
+            backendProcess.kill('SIGKILL');
+        } catch (e) {
+            // Ignorar errores al cerrar
+        }
+        backendProcess = null;
     }
+    // Forzar cierre después de un breve delay
+    setTimeout(() => process.exit(0), 500);
 });

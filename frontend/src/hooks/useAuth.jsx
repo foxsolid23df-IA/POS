@@ -13,6 +13,9 @@ import { useSessionTimeout } from "../hooks/useSessionTimeout";
 import { isAbortError } from "../utils/supabaseErrorHandler";
 import { SessionTimeoutModal } from "../components/common/SessionTimeoutModal";
 import { isWebAdminMode } from "../utils/appMode";
+import { apiRouter } from "../services/apiRouter";
+import { syncService } from "../services/syncService";
+import { localApi } from "../services/localApi";
 
 const AuthContext = createContext();
 
@@ -213,15 +216,32 @@ export const AuthProvider = ({ children }) => {
   const checkLicenseStatus = async (userId, silent = false) => {
     try {
       if (!silent) setIsLicenseValidating(true);
-      const { data, error } = await supabase
-        .from("invitation_codes")
-        .select("expires_at")
-        .eq("used_by", userId)
-        .maybeSingle();
 
-      if (error) {
-        console.warn("Error fetching license status:", error);
-        setIsLicenseExpired(false); // Fail open if error
+      let data = null;
+      try {
+        const result = await supabase
+          .from("invitation_codes")
+          .select("expires_at, license_type, max_registers")
+          .eq("used_by", userId)
+          .maybeSingle();
+        data = result.data;
+        if (!result.error && data) {
+          await apiRouter.cacheLicense({
+            user_id: userId,
+            invitation_code_id: null,
+            license_type: data.license_type || 'monocaja',
+            max_registers: data.max_registers || 1,
+            expires_at: data.expires_at || null
+          });
+        }
+      } catch (cloudError) {
+        console.warn("[Auth] No se pudo verificar licencia en la nube, usando cache local:", cloudError.message);
+        const localResult = await apiRouter.validateLicenseOffline(userId);
+        if (localResult && !localResult.valid) {
+          setIsLicenseExpired(true);
+          return;
+        }
+        setIsLicenseExpired(false);
         return;
       }
 
@@ -229,16 +249,27 @@ export const AuthProvider = ({ children }) => {
         const expiresAt = new Date(data.expires_at);
         const now = new Date();
         if (now > expiresAt) {
-          setIsLicenseExpired(true);
+          const localResult = await apiRouter.validateLicenseOffline(userId);
+          if (localResult && localResult.valid && localResult.reason === 'grace_period') {
+            console.log(`[Auth] Licencia expirada pero en periodo de gracia: ${localResult.graceRemaining} dias`);
+            setIsLicenseExpired(false);
+          } else {
+            setIsLicenseExpired(true);
+          }
         } else {
           setIsLicenseExpired(false);
         }
       } else {
-        // Obsolete or old users without expiration
         setIsLicenseExpired(false);
       }
     } catch (error) {
       console.error("Error verifying license:", error);
+      try {
+        const localResult = await apiRouter.validateLicenseOffline(userId);
+        setIsLicenseExpired(!localResult?.valid);
+      } catch {
+        setIsLicenseExpired(false);
+      }
     } finally {
       if (!silent) setIsLicenseValidating(false);
     }
@@ -251,9 +282,21 @@ export const AuthProvider = ({ children }) => {
       password,
     });
     if (error) throw error;
+
+    if (data.user) {
+      syncService.cacheLicenseData(data.user.id).catch(e =>
+        console.warn("[Auth] No se pudo cachear licencia:", e.message)
+      );
+      syncService.pullStaffFromCloud(data.user.id).catch(e =>
+        console.warn("[Auth] No se pudo descargar personal:", e.message)
+      );
+      syncService.pullProductsFromCloud(data.user.id).catch(e =>
+        console.warn("[Auth] No se pudo descargar productos:", e.message)
+      );
+    }
+
     if (webAdminMode) return data;
 
-    // Al iniciar sesion, el dueno es el operador activo
     const ownerStaff = { name: "Propietario", role: "admin", isOwner: true };
     setActiveStaff(ownerStaff);
     secureSet("activeStaff", ownerStaff);
@@ -363,6 +406,13 @@ export const AuthProvider = ({ children }) => {
     try {
       return await staffService.validatePin(pin);
     } catch (error) {
+      if (user?.id) {
+        try {
+          return await apiRouter.validateStaffPin(pin, user.id);
+        } catch (localErr) {
+          throw new Error("PIN inválido o empleado inactivo");
+        }
+      }
       throw new Error("PIN inválido o empleado inactivo");
     }
   };
@@ -376,17 +426,32 @@ export const AuthProvider = ({ children }) => {
       throw new Error("Ingresa el PIN maestro");
     }
 
-    const { data, error } = await supabase
-      .from("profiles")
-      .select("master_pin")
-      .eq("id", user.id)
-      .single();
+    const tryCloud = async () => {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("master_pin")
+        .eq("id", user.id)
+        .single();
+      if (error) throw error;
+      return data;
+    };
 
-    if (error) {
-      throw new Error(error.message || "No se pudo validar el PIN maestro");
+    let profileData = null;
+    try {
+      profileData = await tryCloud();
+      if (profileData?.master_pin) {
+        secureSet("cached_master_pin", profileData.master_pin);
+      }
+    } catch {
+      const cached = secureGet("cached_master_pin");
+      if (cached) {
+        profileData = { master_pin: cached };
+      } else {
+        throw new Error("No se pudo validar el PIN maestro sin conexion. Conectate a internet e intenta de nuevo.");
+      }
     }
 
-    const storedPin = String(data?.master_pin || "").trim();
+    const storedPin = String(profileData?.master_pin || "").trim();
     if (!storedPin) {
       throw new Error("Configura primero el PIN maestro");
     }
@@ -433,37 +498,45 @@ export const AuthProvider = ({ children }) => {
   const unlockWithMasterPin = async (pin) => {
     if (!user?.id) throw new Error("No hay usuario activo");
 
-    const { data, error } = await supabase
-      .from("profiles")
-      .select("master_pin, full_name")
-      .eq("id", user.id)
-      .single();
+    const tryCloud = async () => {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("master_pin, full_name")
+        .eq("id", user.id)
+        .single();
+      if (error) throw error;
+      return data;
+    };
 
-    console.log("[Auth] Verificando PIN Maestro para user:", user.id);
-    console.log("[Auth] PIN Maestro encontrado:", Boolean(data?.master_pin));
+    let profileData = null;
+    try {
+      profileData = await tryCloud();
+      if (profileData?.master_pin) {
+        secureSet("cached_master_pin", profileData.master_pin);
+        secureSet("cached_owner_name", profileData.full_name);
+      }
+    } catch {
+      profileData = {
+        master_pin: secureGet("cached_master_pin"),
+        full_name: secureGet("cached_owner_name") || profile?.full_name || "Propietario"
+      };
+      if (!profileData.master_pin) {
+        throw new Error("No se pudo validar el PIN maestro sin conexion.");
+      }
+    }
 
-    const storedPin = String(data?.master_pin || "").trim();
+    const storedPin = String(profileData?.master_pin || "").trim();
     const inputPin = String(pin || "").trim();
 
-    console.log("[Auth] Verificación Detallada:", {
-      userId: user.id,
-      storedLength: storedPin.length,
-      inputLength: inputPin.length,
-      match: storedPin === inputPin,
-    });
-
-    // Validar exclusivamente contra el PIN maestro configurado para la tienda.
     if (storedPin !== "" && storedPin === inputPin) {
       console.log("[Auth] Acceso Maestro concedido.");
     } else {
-      console.warn(
-        "[Auth] Acceso Maestro denegado. PIN ingresado no coincide con el guardado.",
-      );
+      console.warn("[Auth] Acceso Maestro denegado.");
       throw new Error("PIN maestro incorrecto o no configurado");
     }
 
     const ownerStaff = {
-      name: data.full_name || "Propietario",
+      name: profileData.full_name || "Propietario",
       role: "admin",
       isOwner: true,
     };
@@ -482,7 +555,22 @@ export const AuthProvider = ({ children }) => {
 
     try {
       const cashboxMode = profileOverride?.cashbox_mode || "terminal";
-      const session = await cashSessionService.getActiveSession(cashboxMode);
+      let session = null;
+      try {
+        session = await cashSessionService.getActiveSession(cashboxMode);
+      } catch (cloudError) {
+        if (typeof isAbortError === 'function' && isAbortError(cloudError)) {
+          setNeedsCashFund(true);
+          return null;
+        }
+        console.warn("[Auth] Fallo al consultar sesion en nube, intentando local:", cloudError.message);
+        const localSession = await apiRouter.getActiveCashSession(
+          cashSessionService._terminalId?.() || null,
+          cashboxMode
+        );
+        session = localSession;
+      }
+
       if (session) {
         setCashSession(session);
         setNeedsCashFund(false);
@@ -512,12 +600,27 @@ export const AuthProvider = ({ children }) => {
     const staffId = activeStaff?.id || null;
     const cashboxMode = profile?.cashbox_mode || "terminal";
 
-    const session = await cashSessionService.openSession(
-      staffName,
-      openingFund,
-      staffId,
-      cashboxMode,
-    );
+    let session;
+    try {
+      session = await cashSessionService.openSession(
+        staffName,
+        openingFund,
+        staffId,
+        cashboxMode,
+      );
+    } catch (cloudError) {
+      console.warn("[Auth] Fallo al abrir sesion en nube, usando local:", cloudError.message);
+      session = await apiRouter.openCashSession({
+        staff_name: staffName,
+        opening_fund: openingFund,
+        staff_id: staffId,
+        session_scope: cashboxMode,
+        terminal_id: localStorage.getItem('pos_terminal_id'),
+        opened_at: new Date().toISOString(),
+        status: 'open'
+      });
+    }
+
     setCashSession(session);
     setNeedsCashFund(false);
     return session;
@@ -527,7 +630,14 @@ export const AuthProvider = ({ children }) => {
   const closeCashSession = async () => {
     if (webAdminMode) return;
     if (!cashSession) return;
-    await cashSessionService.closeSession(cashSession.id);
+    try {
+      await cashSessionService.closeSession(cashSession.id);
+    } catch (cloudError) {
+      console.warn("[Auth] Fallo al cerrar sesion en nube, usando local:", cloudError.message);
+      if (cashSession.local_id) {
+        await apiRouter.closeCashSession(cashSession.local_id);
+      }
+    }
     setCashSession(null);
     setNeedsCashFund(true);
   };

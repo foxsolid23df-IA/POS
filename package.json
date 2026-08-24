@@ -1,6 +1,6 @@
 {
   "name": "nexum-pos",
-  "version": "1.1.43",
+  "version": "1.1.44",
   "engines": {
     "node": ">=20"
   },
@@ -43,6 +43,11 @@
         "releaseType": "release"
       }
     ],
+    "asar": true,
+    "asarUnpack": [
+      "**/*.node",
+      "bin/**"
+    ],
     "files": [
       "package.json",
       "electron-main.js",
@@ -72,7 +77,44 @@
       },
       {
         "from": "backend/node_modules",
-        "to": "app/backend/node_modules"
+        "to": "app/backend/node_modules",
+        "filter": [
+          "**/*",
+          "!**/*.test.*",
+          "!**/*.spec.*",
+          "!**/test/**",
+          "!**/tests/**",
+          "!**/__tests__/**",
+          "!**/example/**",
+          "!**/examples/**",
+          "!**/benchmark/**",
+          "!**/bench/**",
+          "!**/doc/**",
+          "!**/docs/**",
+          "!**/.github/**",
+          "!**/.travis.yml",
+          "!**/.eslintrc*",
+          "!**/.npmignore",
+          "!**/.gitignore",
+          "!**/tsconfig.json",
+          "!**/.editorconfig",
+          "!**/CHANGELOG*",
+          "!**/LICENSE*",
+          "!**/*.md",
+          "!**/*.ts",
+          "!**/*.map",
+          "!**/Makefile",
+          "!**/Rakefile",
+          "!**/Gruntfile*",
+          "!**/Gulpfile*",
+          "!**/.eslintignore",
+          "!**/.prettierrc*",
+          "!**/jest.config*",
+          "!**/.nyc_output/**",
+          "!**/coverage/**",
+          "!**/.vscode/**",
+          "!**/.idea/**"
+        ]
       },
       {
         "from": "build/.env",
@@ -82,14 +124,18 @@
     "win": {
       "target": "nsis",
       "icon": "icon.ico",
-      "signAndEditExecutable": true
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "NEXUM POS"
+      "shortcutName": "NEXUM POS",
+      "deleteAppDataOnUninstall": false,
+      "allowElevation": true,
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico"
     }
   },
   "dependencies": {

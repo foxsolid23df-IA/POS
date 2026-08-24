@@ -7,6 +7,7 @@ import React, {
   useRef,
 } from "react";
 import { productService } from "../services/productService";
+import { apiRouter } from "../services/apiRouter";
 import { supabase } from "../supabase";
 
 const ProductContext = createContext();
@@ -44,7 +45,16 @@ export const ProductProvider = ({ children }) => {
         `[ProductContext] Iniciando carga (Intento ${retryCount + 1})...`,
         { forceRefresh },
       );
-      const data = await productService.getProducts({ forceRefresh });
+      let data;
+      try {
+        data = await productService.getProducts({ forceRefresh });
+      } catch (cloudErr) {
+        const isAbort =
+          cloudErr?.message?.includes("aborted") || cloudErr?.name === "AbortError";
+        if (isAbort) throw cloudErr;
+        console.warn("[ProductContext] Fallo carga cloud, intentando local:", cloudErr.message);
+        data = await apiRouter.getProducts();
+      }
 
       if (isMounted.current) {
         const safeProds = Array.isArray(data) ? data : [];
@@ -64,16 +74,15 @@ export const ProductProvider = ({ children }) => {
       const isAbort =
         err?.message?.includes("aborted") || err?.name === "AbortError";
 
-      // Si falló (incluso por abort), y es el primer intento, reintentamos automáticamente
-      if (isMounted.current && retryCount < 2) {
+      if (isMounted.current && retryCount < 2 && !isAbort) {
         console.log(`[ProductContext] Reintentando carga en 1s...`);
         setTimeout(() => {
           if (isMounted.current) {
             isFetching.current = false;
             loadProducts({ forceRefresh, silent }, retryCount + 1);
           }
-        }, 1000); // Esperar 1 segundo antes de reintentar
-        return; // Salimos para no setear error todavía
+        }, 1000);
+        return;
       }
 
       if (isMounted.current && !isAbort) {
@@ -83,7 +92,7 @@ export const ProductProvider = ({ children }) => {
     } finally {
       isFetching.current = false;
     }
-  }, []); // Ya no depende de productos.length
+  }, []);
 
   // Función para actualizar un producto específico (útil para realtime)
   const updateProduct = useCallback((updatedProduct) => {

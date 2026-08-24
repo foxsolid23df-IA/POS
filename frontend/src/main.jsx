@@ -19,7 +19,7 @@ createRoot(document.getElementById('root')).render(
   </StrictMode>,
 )
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+if ('serviceWorker' in navigator && import.meta.env.PROD && !window.electronAPI?.isElectron) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('./sw.js?v=20260605-web-cache-fix')
@@ -27,5 +27,15 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
       .catch((error) => {
         console.warn('[PWA] No se pudo registrar el service worker:', error);
       });
+  });
+}
+
+// En Electron: desregistrar cualquier Service Worker previo (de instalaciones anteriores)
+if ('serviceWorker' in navigator && window.electronAPI?.isElectron) {
+  navigator.serviceWorker.getRegistrations().then((registrations) => {
+    for (const reg of registrations) {
+      reg.unregister();
+      console.log('[PWA] Service Worker desregistrado (modo Electron):', reg.scope);
+    }
   });
 }

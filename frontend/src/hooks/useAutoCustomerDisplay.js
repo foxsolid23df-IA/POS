@@ -65,6 +65,10 @@ export const useAutoCustomerDisplay = () => {
     useEffect(() => {
         if (!user) {
             hasOpenedRef.current = false;
+            // Cerrar ventana del cliente si estaba abierta
+            if (window.electronAPI?.isElectron) {
+                window.electronAPI.closeCustomerDisplay().catch(() => {});
+            }
         }
     }, [user]);
 };

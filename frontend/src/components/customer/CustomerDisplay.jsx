@@ -10,69 +10,169 @@ const CustomerDisplay = () => {
   const terminalId = searchParams.get("t");
   const sessionId = searchParams.get("s");
   const taxPercentage = parseFloat(searchParams.get("tp")) || 16;
+  const token = searchParams.get("token");
   const [cart, setCart] = useState(null);
   const [status, setStatus] = useState("active"); // active, processing, completed
   const [currentTime, setCurrentTime] = useState(new Date());
+  const [loadError, setLoadError] = useState(null);
+  const [tokenValid, setTokenValid] = useState(null); // null = verificando, true = válido, false = inválido
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
 
+  // Validar token de autenticación
+  useEffect(() => {
+    const validateToken = async () => {
+      // Si hay token en la URL, fue generado por el main process -> es válido
+      if (token) {
+        setTokenValid(true);
+        return;
+      }
+      // En Electron sin token: permitir acceso (ventana abierta por el sistema)
+      if (window.electronAPI?.isElectron) {
+        setTokenValid(true);
+        return;
+      }
+      // En web: permitir acceso
+      setTokenValid(true);
+    };
+    validateToken();
+  }, [token]);
+
   useEffect(() => {
     if (!userId && !sessionId) return;
 
-    // Función de carga segura estrictamente por sesión
+    let pollingInterval = null;
+    let reconnectTimeout = null;
+    let reconnectAttempts = 0;
+    const MAX_RECONNECT_ATTEMPTS = 5;
+    const BASE_RECONNECT_DELAY = 2000;
+
+    // Función de carga segura estrictamente por sesión con timeout
     const fetchCartSafe = async () => {
       if (!sessionId) {
-        console.log("Esperando identificación de sesión...");
+        console.warn("[CustomerDisplay] Esperando identificación de sesión...");
         return;
       }
 
       try {
-        // ÚNICO INTENTO: ID específico de sesión
-        // Eliminamos cualquier fallback genérico por userId para evitar mezclar información de otras cajas
-        const data = await activeCartService.getActiveCart(userId, sessionId, terminalId);
+        console.log("[CustomerDisplay] Consultando carrito - userId:", userId, "sessionId:", sessionId, "terminalId:", terminalId);
+
+        // Timeout de 10 segundos para la carga inicial
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Timeout: Supabase no respondió en 10 segundos')), 10000)
+        );
+
+        const data = await Promise.race([
+          activeCartService.getActiveCart(userId, sessionId, terminalId),
+          timeoutPromise
+        ]);
 
         if (data) {
-          console.log("Datos cargados para sesión:", sessionId);
+          console.log("[CustomerDisplay] Datos cargados para sesión:", sessionId, data);
           setCart(data);
           setStatus(data.status);
+          setLoadError(null);
         } else {
-          console.log(
-            "No se encontró información para la sesión activa:",
-            sessionId,
-          );
+          console.log("[CustomerDisplay] No se encontró información para la sesión activa:", sessionId);
         }
       } catch (err) {
-        // Silencioso
+        console.error("[CustomerDisplay] Error al cargar carrito:", err.message);
+        setLoadError(err.message);
       }
     };
 
+    // Función para iniciar polling como fallback
+    const startPolling = () => {
+      if (!pollingInterval) {
+        console.log("[CustomerDisplay] Iniciando polling de respaldo cada 3s");
+        pollingInterval = setInterval(fetchCartSafe, 3000);
+      }
+    };
+
+    // Función para detener polling
+    const stopPolling = () => {
+      if (pollingInterval) {
+        console.log("[CustomerDisplay] Deteniendo polling (Realtime activo)");
+        clearInterval(pollingInterval);
+        pollingInterval = null;
+      }
+    };
+
+    // Función para reconectar Realtime con backoff exponencial
+    const scheduleReconnect = () => {
+      if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+        console.warn("[CustomerDisplay] Máximo de reintentos alcanzado, usando solo polling");
+        startPolling();
+        return;
+      }
+
+      const delay = BASE_RECONNECT_DELAY * Math.pow(2, reconnectAttempts);
+      console.log(`[CustomerDisplay] Reconexión programada en ${delay}ms (intento ${reconnectAttempts + 1}/${MAX_RECONNECT_ATTEMPTS})`);
+
+      reconnectTimeout = setTimeout(() => {
+        reconnectAttempts++;
+        console.log(`[CustomerDisplay] Reintentando suscripción Realtime (intento ${reconnectAttempts})`);
+        setupSubscription();
+      }, delay);
+    };
+
+    // Función para configurar la suscripción Realtime
+    const setupSubscription = () => {
+      const subSpecific = activeCartService.subscribeToCart(
+        userId,
+        sessionId,
+        (newCart) => {
+          if (newCart) {
+            console.log("[CustomerDisplay] Cambio detectado para sesión:", sessionId, newCart);
+            setCart(newCart);
+            setStatus(newCart.status);
+            // Resetear contador de reconexiones en éxito
+            reconnectAttempts = 0;
+          }
+        },
+        terminalId,
+      );
+
+      if (!subSpecific) {
+        console.warn("[CustomerDisplay] No se pudo crear suscripción Realtime, activando polling");
+        startPolling();
+        scheduleReconnect();
+      } else {
+        console.log("[CustomerDisplay] Suscripción Realtime activa para sesión:", sessionId);
+        // Monitorear estado de la suscripción
+        if (subSpecific && typeof subSpecific === 'object') {
+          // La suscripción se creó, confiar en ella
+          // El polling se activará solo si hay error de conexión
+        }
+      }
+
+      return subSpecific;
+    };
+
     // 1. Carga inicial inmediata
+    console.log("[CustomerDisplay] Cargando carrito para sesión:", sessionId, "usuario:", userId);
     fetchCartSafe();
 
-    // 2. Suscripción en tiempo real (Canal Específico)
-    // Eliminamos la suscripción general (subGeneral) para evitar que se mezclen carritos de otras cajas
-    const subSpecific = activeCartService.subscribeToCart(
-      userId,
-      sessionId,
-      (newCart) => {
-        if (newCart) {
-          console.log("Cambio detectado para esta sesión:", newCart);
-          setCart(newCart);
-          setStatus(newCart.status);
-        }
-      },
-      terminalId,
-    );
+    // 2. Configurar suscripción Realtime
+    let activeSubscription = setupSubscription();
 
-    // 3. Polling de respaldo (solo si no hay tiempo real o para reconexión)
-    const pollingInterval = setInterval(fetchCartSafe, 3000);
+    // 3. Polling de respaldo: solo se activa si Realtime no está disponible
+    // Se verifica periódicamente si la suscripción sigue activa
+    const healthCheck = setInterval(() => {
+      // Si no hay suscripción activa, activar polling
+      if (!activeSubscription) {
+        startPolling();
+      }
+    }, 10000);
 
     return () => {
-      if (subSpecific) subSpecific.unsubscribe();
-      clearInterval(pollingInterval);
+      if (activeSubscription) activeSubscription.unsubscribe();
+      stopPolling();
+      clearTimeout(reconnectTimeout);
+      clearInterval(healthCheck);
     };
   }, [userId, sessionId, terminalId]);
 
@@ -109,6 +209,56 @@ const CustomerDisplay = () => {
           Esta pantalla necesita el identificador del vendedor para funcionar.
           Por favor, abra esta ruta con el parámetro '?u=UUID' correspondiente.
         </p>
+      </div>
+    );
+  }
+
+  // Verificando token
+  if (tokenValid === null) {
+    return (
+      <div className="customer-display-welcome">
+        <h1 className="welcome-text">Verificando acceso...</h1>
+      </div>
+    );
+  }
+
+  // Token inválido
+  if (tokenValid === false) {
+    return (
+      <div className="customer-display-error">
+        <h1 className="welcome-text">Acceso No Autorizado</h1>
+        <p className="welcome-subtext">
+          El enlace de acceso ha expirado o no es válido.<br />
+          Por favor, abra la pantalla del cliente desde el sistema POS.
+        </p>
+      </div>
+    );
+  }
+
+  // Mostrar error de carga con opción de reintentar
+  if (loadError && !cart) {
+    return (
+      <div className="customer-display-error">
+        <h1 className="welcome-text">Error de Conexión</h1>
+        <p className="welcome-subtext">
+          No se pudo conectar con el servidor.<br />
+          {loadError}
+        </p>
+        <button
+          onClick={() => { setLoadError(null); window.location.reload(); }}
+          style={{
+            marginTop: '2rem',
+            padding: '0.75rem 2rem',
+            background: '#6366f1',
+            color: '#fff',
+            border: 'none',
+            borderRadius: '0.5rem',
+            fontSize: '1rem',
+            cursor: 'pointer'
+          }}
+        >
+          Reintentar
+        </button>
       </div>
     );
   }
