@@ -6,7 +6,7 @@ import Swal from 'sweetalert2';
 const APP_NAME = import.meta.env.VITE_APP_NAME || 'NexumPOS';
 const APP_TITLE = import.meta.env.VITE_APP_TITLE || 'Auto-Facturación | NexumPos';
 const SUPPORT_EMAIL = import.meta.env.VITE_SUPPORT_EMAIL || 'soporte@nexumpos.com';
-const SUPPORT_WHATSAPP = import.meta.env.VITE_SUPPORT_WHATSAPP || '5215650607108';
+const SUPPORT_WHATSAPP = import.meta.env.VITE_SUPPORT_WHATSAPP || '5216148429914';
 const NEXUM_WEBSITE_URL = import.meta.env.VITE_NEXUM_WEBSITE_URL || 'https://nexumpos.com';
 const NEXUM_DEMO_URL = import.meta.env.VITE_NEXUM_DEMO_URL || `https://wa.me/${SUPPORT_WHATSAPP}?text=${encodeURIComponent('Hola, quiero conocer el portal de autofactura de NexumPOS para mi negocio.')}`;
 
@@ -858,7 +858,7 @@ export default function App() {
       title: 'Soporte Técnico',
       html: `<div style="text-align:left;line-height:1.5">
         <p>Te ayudamos con tu factura. El mensaje incluirá: <b>${getTicketReference()}</b>.</p>
-        <p style="margin-top:8px;color:#bbc9ca">Teléfono: +52 1 56 5060 7108</p>
+        <p style="margin-top:8px;color:#bbc9ca">Teléfono: +52 1 614 842 9914</p>
       </div>`,
       icon: 'question',
       showDenyButton: true,
