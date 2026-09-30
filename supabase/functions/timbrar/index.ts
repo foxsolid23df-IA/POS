@@ -72,6 +72,58 @@ const isMissingRpcError = (error: any) => {
 const isActiveInvoiceStatus = (status: unknown) =>
   !["CANCELADO", "CANCELLED", "ANULADO"].includes(String(status ?? "ACTIVO").toUpperCase());
 
+const isMissingFacturadoAtColumn = (error: any) =>
+  /facturado_at/i.test(`${error?.message || ""}`) || String(error?.code || "") === "42703";
+
+// Libera el claim de facturacion SOLO si (a) lo tomamos nosotros, (b) Facturama
+// nunca confirmo el timbrado y (c) no existe ninguna factura activa para la venta.
+const releaseSaleClaim = async (supabase: any, saleId: number, reason: string) => {
+  try {
+    const { data: rows, error: listErr } = await supabase
+      .from("invoices")
+      .select("id, status")
+      .eq("sale_id", saleId)
+      .order("created_at", { ascending: false })
+      .limit(10);
+
+    if (listErr) {
+      console.error("No se pudo verificar invoices antes de liberar el claim:", { sale_id: saleId, reason, listErr });
+      return false;
+    }
+
+    const hasActiveInvoice = (rows || []).some((row: any) => isActiveInvoiceStatus(row.status));
+    if (hasActiveInvoice) {
+      console.warn("Claim no liberado porque ya existe una factura activa:", { sale_id: saleId, reason });
+      return false;
+    }
+
+    let { error: releaseErr } = await supabase
+      .from("sales")
+      .update({ facturado: false, facturado_at: null })
+      .eq("id", saleId)
+      .eq("facturado", true);
+
+    if (releaseErr && isMissingFacturadoAtColumn(releaseErr)) {
+      ({ error: releaseErr } = await supabase
+        .from("sales")
+        .update({ facturado: false })
+        .eq("id", saleId)
+        .eq("facturado", true));
+    }
+
+    if (releaseErr) {
+      console.error("No se pudo liberar el ticket para facturar:", { sale_id: saleId, reason, releaseErr });
+      return false;
+    }
+
+    console.warn("Claim de facturacion liberado tras fallo:", { sale_id: saleId, reason });
+    return true;
+  } catch (err: any) {
+    console.error("Excepcion al liberar claim de facturacion:", { sale_id: saleId, reason, error: err?.message });
+    return false;
+  }
+};
+
 const normalizePaymentMethod = (method: unknown) =>
   String(method ?? "")
     .trim()
@@ -141,10 +193,17 @@ serve(async (req) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
+  // Estado del claim, declarado fuera del try para que el catch externo pueda
+  // liberar el ticket cuando la ejecucion muere antes de timbrar/guardar.
+  let saleId: number | null = null;
+  let claimedSale = false;
+  let cfdiStamped = false;
+  let supabase: any = null;
+
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    supabase = createClient(supabaseUrl, supabaseKey);
 
     // ─── CONFIGURACIÓN FACTURAMA ─────────────────────────────────────
     const BASE_URL = Deno.env.get("FACTURAMA_API_URL") || "https://api.facturama.mx";
@@ -193,6 +252,7 @@ serve(async (req) => {
       return errorResponse("No se encontró el ticket para timbrar. Verifica el folio/PIN o vuelve a buscar el ticket.");
     }
 
+    saleId = Number(sale.id);
     sale.sale_items = Array.isArray(sale.sale_items) ? sale.sale_items : [];
     sale.sale_payments = Array.isArray(sale.sale_payments) ? sale.sale_payments : [];
 
@@ -468,7 +528,6 @@ serve(async (req) => {
     console.log("Enviando Payload REAL a Facturama:", JSON.stringify(facturamaBody));
 
     // ─── PASO 2: POST a Facturama API-LITE ──────────────────────────
-    let claimedSale = false;
     let claimErr = null;
 
     const { data: rpcClaimed, error: rpcClaimErr } = await supabase
@@ -477,14 +536,24 @@ serve(async (req) => {
     if (!rpcClaimErr) {
       claimedSale = rpcClaimed === true;
     } else if (isMissingRpcError(rpcClaimErr)) {
-      console.warn("RPC claim_sale_for_invoicing no disponible, usando fallback PostgREST:", rpcClaimErr);
-      const { data: fallbackClaimed, error: fallbackClaimErr } = await supabase
+      console.warn("RPC claim_sale_for_invoicing no disponible, usando fallback PostgREST:", { sale_id: sale.id, rpcClaimErr });
+      let { data: fallbackClaimed, error: fallbackClaimErr } = await supabase
         .from('sales')
-        .update({ facturado: true })
+        .update({ facturado: true, facturado_at: new Date().toISOString() })
         .eq('id', sale.id)
         .eq('facturado', false)
         .select('id')
         .maybeSingle();
+
+      if (fallbackClaimErr && isMissingFacturadoAtColumn(fallbackClaimErr)) {
+        ({ data: fallbackClaimed, error: fallbackClaimErr } = await supabase
+          .from('sales')
+          .update({ facturado: true })
+          .eq('id', sale.id)
+          .eq('facturado', false)
+          .select('id')
+          .maybeSingle());
+      }
 
       claimedSale = !!fallbackClaimed;
       claimErr = fallbackClaimErr;
@@ -493,7 +562,7 @@ serve(async (req) => {
     }
 
     if (claimErr) {
-      console.error("Error al reservar ticket para timbrado:", claimErr);
+      console.error("Error al reservar ticket para timbrado:", { sale_id: sale.id, claimErr });
       return errorResponse(
         "No se pudo bloquear el ticket para facturacion. Intenta de nuevo.",
         200,
@@ -555,10 +624,9 @@ serve(async (req) => {
     }
 
     if (!cfdiRes.ok) {
-      await supabase
-        .from('sales')
-        .update({ facturado: false })
-        .eq('id', sale.id);
+      if (claimedSale) {
+        await releaseSaleClaim(supabase, saleId ?? Number(sale.id), "facturama_rechazo");
+      }
 
       let errorMsg = `Facturama Error ${cfdiRes.status}`;
       if (cfdiData.ModelState) {
@@ -572,19 +640,23 @@ serve(async (req) => {
       if (/Nombre del receptor/i.test(errorMsg)) {
         errorMsg += ` Nombre enviado a Facturama: "${receiverName}". Verifica contra la Constancia de Situacion Fiscal, no solo contra recuperacion de certificados. Si el dato coincide, el RFC puede no estar actualizado en el padron de validacion de Facturama/SAT.`;
       }
+      console.error("Facturama rechazo el CFDI:", { sale_id: sale.id, status: cfdiRes.status, errorMsg });
       return errorResponse(errorMsg, 200, cfdiData);
     }
-    
+
+    // Facturama confirmo el CFDI: a partir de aqui jamas se libera el claim.
+    cfdiStamped = true;
+
     // ─── PASO 3: OBTENER ARCHIVOS BASE64 (API LITE - issuedLite) ───
     const resourceId = getFacturamaResourceId(cfdiData);
     const cfdiUuid = getFacturamaUuid(cfdiData);
 
     if (!resourceId && !cfdiUuid) {
-      console.error("Facturama timbro sin devolver identificador fiscal:", cfdiData);
+      console.error("Facturama timbro sin devolver identificador fiscal:", { sale_id: sale.id, cfdiData });
       return errorResponse(
         "Facturama timbro la factura, pero no devolvio un identificador fiscal para guardarla. Contacta soporte antes de reintentar para evitar duplicados.",
         200,
-        cfdiData,
+        { sale_id: sale.id, ...cfdiData },
       );
     }
 
@@ -626,28 +698,48 @@ serve(async (req) => {
         status: 'VIGENTE'
       };
         
-      const { data: insertedInvoice, error: insertErr } = await supabase
-        .from('invoices')
-        .insert([invoiceRecord])
-        .select('id, sale_id, user_id, uuid_cfdi, facturama_id, xml_url, pdf_url, total, status, created_at')
-        .single();
+      let insertedInvoice: any = null;
+      let insertErr: any = null;
+
+      for (let attempt = 1; attempt <= 2 && !insertedInvoice; attempt++) {
+        if (attempt > 1) {
+          console.warn(`Reintento ${attempt}/2 de insert en invoices:`, { sale_id: sale.id, insertErr });
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+
+        const insertRes = await supabase
+          .from('invoices')
+          .insert([invoiceRecord])
+          .select('id, sale_id, user_id, uuid_cfdi, facturama_id, xml_url, pdf_url, total, status, created_at')
+          .single();
+
+        insertedInvoice = insertRes.data ?? null;
+        insertErr = insertRes.error ?? null;
+      }
 
       if (insertErr || !insertedInvoice) {
-        console.error("Error al insertar registro de factura:", insertErr);
+        console.error("Error al insertar registro de factura:", { sale_id: sale.id, insertErr, facturamaId: resourceId, uuid: cfdiUuid });
         return errorResponse(
           "La factura se timbro en Facturama, pero no se pudo guardar en el POS. Contacta soporte antes de reintentar para evitar duplicados.",
           200,
-          { insertErr, facturama: cfdiData, invoiceRecord },
+          { sale_id: sale.id, insertErr, facturama: cfdiData, invoiceRecord },
         );
       }
 
-      const { error: saleUpdateErr } = await supabase
+      let { error: saleUpdateErr } = await supabase
         .from('sales')
-        .update({ facturado: true })
+        .update({ facturado: true, facturado_at: new Date().toISOString() })
         .eq('id', sale.id);
 
+      if (saleUpdateErr && isMissingFacturadoAtColumn(saleUpdateErr)) {
+        ({ error: saleUpdateErr } = await supabase
+          .from('sales')
+          .update({ facturado: true })
+          .eq('id', sale.id));
+      }
+
       if (saleUpdateErr) {
-        console.error("Factura guardada, pero no se pudo marcar la venta como facturada:", saleUpdateErr);
+        console.error("Factura guardada, pero no se pudo marcar la venta como facturada:", { sale_id: sale.id, saleUpdateErr });
       }
 
       return new Response(JSON.stringify({
@@ -665,16 +757,23 @@ serve(async (req) => {
       });
 
     } catch (err: any) {
-      console.error("Error persistencia:", err);
+      console.error("Error persistencia:", { sale_id: sale.id, error: err?.message, err });
       return errorResponse(
         "La factura se timbro en Facturama, pero ocurrio un error al guardar sus datos en el POS. Contacta soporte antes de reintentar para evitar duplicados.",
         200,
-        { error: err.message, facturama: cfdiData },
+        { sale_id: sale.id, error: err.message, facturama: cfdiData },
       );
     }
 
   } catch (err: any) {
-    console.error("Error inesperado en timbrar:", err);
-    return errorResponse(err.message || "Error inesperado al timbrar la factura.", 500);
+    console.error("Error inesperado en timbrar:", { sale_id: saleId, claimed: claimedSale, cfdiStamped, error: err?.message, err });
+
+    // Si tomamos el claim y Facturama NUNCA confirmo el CFDI, el ticket no debe
+    // quedar vendado (caso del ticket 51534: excepcion de red/timeout sin POST).
+    if (saleId !== null && claimedSale && !cfdiStamped && supabase) {
+      await releaseSaleClaim(supabase, saleId, "excepcion_externa");
+    }
+
+    return errorResponse(err.message || "Error inesperado al timbrar la factura.", 500, { sale_id: saleId });
   }
 });
