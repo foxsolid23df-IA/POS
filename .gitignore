@@ -56,3 +56,9 @@ testsprite_tests\tmp\config.json
 *.xls
 *.xlsx
 *.mp4
+
+# Archivos sensibles / temporales de facturación
+facturama_log.txt
+facturama_*.json
+
+.vercel

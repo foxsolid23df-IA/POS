@@ -52,6 +52,11 @@ export default function BillingIssuers() {
   const cerInputRef = useRef(null);
   const keyInputRef = useRef(null);
 
+  // En edición solo se envían archivos a Facturama si el usuario cargó un CSD nuevo.
+  const hasPendingCsdFiles = Boolean(
+    files.cer || files.key || formData.password.trim(),
+  );
+
   const resetIssuerForm = () => {
     setFormData({
       rfc: "",
@@ -134,6 +139,16 @@ export default function BillingIssuers() {
       reader.onerror = () => reject(new Error(`No se pudo leer el archivo ${file.name}.`));
       reader.readAsArrayBuffer(file);
     });
+
+  const formatCsdExpiration = (value) => {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleString("es-MX", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+  };
 
   useEffect(() => {
     fetchIssuers();
@@ -224,7 +239,7 @@ export default function BillingIssuers() {
   const handleDelete = async (id) => {
     if (
       !window.confirm(
-        "¿Está seguro de eliminar este emisor? Sus CSD se perderán.",
+        "¿Está seguro de eliminar este emisor? El CSD seguirá registrado en Facturama y se reutilizará al volver a darlo de alta.",
       )
     )
       return;
@@ -263,6 +278,10 @@ export default function BillingIssuers() {
       return;
     }
 
+    const hasNewCsd = Boolean(
+      files.cer || files.key || formData.password.trim(),
+    );
+
     if (!editingIssuer && (!files.cer || !files.key || !formData.password.trim())) {
       alert(
         "Por favor cargue los archivos .cer y .key, además de la contraseña.",
@@ -270,10 +289,22 @@ export default function BillingIssuers() {
       return;
     }
 
+    if (
+      editingIssuer &&
+      hasNewCsd &&
+      (!files.cer || !files.key || !formData.password.trim())
+    ) {
+      alert(
+        "Para renovar el CSD cargue el archivo .cer, el archivo .key y la contraseña del certificado.",
+      );
+      return;
+    }
+
     try {
       setIsSubmitting(true);
 
-      if (editingIssuer) {
+      // Edición sin CSD nuevo: solo se actualizan los datos fiscales.
+      if (editingIssuer && !hasNewCsd) {
         const { error } = await supabase
           .from("billing_issuers")
           .update({
@@ -356,7 +387,16 @@ export default function BillingIssuers() {
         throw new Error(result.message);
       }
 
-      alert("Emisor validado y registrado exitosamente a través de Facturama.");
+      const expiration = formatCsdExpiration(result?.csd_expiration);
+      const expirationNote = expiration
+        ? `\nVigencia del CSD en Facturama: ${expiration}.`
+        : "";
+
+      alert(
+        result?.updated
+          ? `CSD actualizado en Facturama correctamente.${expirationNote}`
+          : `Emisor validado y registrado exitosamente a través de Facturama.${expirationNote}`,
+      );
       closeIssuerModal();
       fetchIssuers();
     } catch (error) {
@@ -539,7 +579,9 @@ export default function BillingIssuers() {
                   {editingIssuer ? "Editar Datos de Facturación" : "Cargar Datos de Facturación"}
                 </h2>
                 <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                  {editingIssuer ? "Actualiza los datos fiscales guardados para este emisor." : "Configura tu CSD mediante conexión segura a Facturama."}
+                  {editingIssuer
+                    ? "Actualiza los datos fiscales. Si el CSD venció o fue renovado, carga aquí los archivos nuevos."
+                    : "Configura tu CSD mediante conexión segura a Facturama."}
                 </p>
               </div>
               <button
@@ -632,7 +674,6 @@ export default function BillingIssuers() {
               </div>
 
               {/* Uploads Zone */}
-              {!editingIssuer && (
               <div className="bg-[#f7f9fc] dark:bg-slate-700/50 rounded-2xl p-6 border border-indigo-50 dark:border-blue-900/30 relative overflow-hidden">
                 <div className="absolute top-0 right-0 p-4">
                   <span className="material-icons-outlined text-[#003f87]/10 dark:text-blue-400/10 text-6xl">
@@ -651,6 +692,13 @@ export default function BillingIssuers() {
                       Tus certificados se transmiten al vuelo y NUNCA se
                       almacenan en nuestra BDD
                     </p>
+                    {editingIssuer && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 font-medium mt-2">
+                        Carga el .cer, el .key y la contraseña solo si el CSD
+                        venció o fue renovado. Si los dejas vacíos, únicamente se
+                        actualizan los datos fiscales.
+                      </p>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -760,14 +808,17 @@ export default function BillingIssuers() {
                       name="password"
                       value={formData.password}
                       onChange={handleChange}
-                      required
-                      placeholder="••••••••••••••"
+                      required={!editingIssuer}
+                      placeholder={
+                        editingIssuer
+                          ? "Solo si vas a renovar el CSD"
+                          : "••••••••••••••"
+                      }
                       className="w-full px-4 py-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl focus:border-[#003f87] dark:focus:border-blue-500 focus:ring-4 focus:ring-[#d7e2ff] dark:focus:ring-blue-900/30 transition-all outline-none font-medium text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500"
                     />
                   </div>
                 </div>
               </div>
-              )}
 
               {/* Actions */}
               <div className="mt-8 flex items-center justify-end gap-3 border-t border-slate-100 dark:border-slate-700 pt-6">
@@ -789,14 +840,22 @@ export default function BillingIssuers() {
                       <span className="material-icons-outlined animate-spin text-[20px]">
                         sync
                       </span>
-                      {editingIssuer ? "Guardando..." : "Validando..."}
+                      {editingIssuer && !hasPendingCsdFiles
+                        ? "Guardando..."
+                        : editingIssuer
+                          ? "Actualizando..."
+                          : "Validando..."}
                     </>
                   ) : (
                     <>
                       <span className="material-icons-outlined text-[20px]">
                         {editingIssuer ? "save" : "verified_user"}
                       </span>
-                      {editingIssuer ? "Guardar Cambios" : "Guardar y Validar CSD"}
+                      {editingIssuer
+                        ? hasPendingCsdFiles
+                          ? "Actualizar CSD"
+                          : "Guardar Cambios"
+                        : "Guardar y Validar CSD"}
                     </>
                   )}
                 </button>
