@@ -35,6 +35,19 @@ export const SuperAdminPortal = () => {
   // Billing folios state
   const [newClientAllocatedFolios, setNewClientAllocatedFolios] = useState("");
   const [editClientAllocatedFolios, setEditClientAllocatedFolios] = useState("");
+  const [unlockManualFolios, setUnlockManualFolios] = useState(false);
+
+  // Recharge folios modal state
+  const [showRechargeModal, setShowRechargeModal] = useState(false);
+  const [rechargeLicense, setRechargeLicense] = useState(null);
+  const [rechargeAmount, setRechargeAmount] = useState("");
+  const [rechargeNotes, setRechargeNotes] = useState("");
+  const [recharging, setRecharging] = useState(false);
+  const [rechargeError, setRechargeError] = useState("");
+  const [rechargeHistory, setRechargeHistory] = useState([]);
+  const [loadingRechargeHistory, setLoadingRechargeHistory] = useState(false);
+
+  const formatNumber = (value) => Number(value ?? 0).toLocaleString("es-MX");
 
   // Administrators state
   const [admins, setAdmins] = useState([]);
@@ -43,6 +56,7 @@ export const SuperAdminPortal = () => {
   const [newAdminPassword, setNewAdminPassword] = useState("");
   const [creatingAdmin, setCreatingAdmin] = useState(false);
   const [adminActionError, setAdminActionError] = useState("");
+  const [deletingAdminId, setDeletingAdminId] = useState(null);
 
   // Preferences state
   const [newMasterPassword, setNewMasterPassword] = useState("");
@@ -208,8 +222,83 @@ export const SuperAdminPortal = () => {
       setEditLicenseMaxRegisters(maxRegs);
     }
     setEditClientAllocatedFolios(lic.allocated_folios !== null ? String(lic.allocated_folios) : "");
+    setUnlockManualFolios(false);
     setEditLicenseError("");
     setShowEditLicenseModal(true);
+  };
+
+  const handleOpenRechargeModal = async (lic) => {
+    setRechargeLicense(lic);
+    setRechargeAmount("");
+    setRechargeNotes("");
+    setRechargeError("");
+    setRechargeHistory([]);
+    setShowRechargeModal(true);
+    setLoadingRechargeHistory(true);
+
+    try {
+      const { data, error } = await supabase
+        .from("folio_recharges")
+        .select("id, previous_allocated, added_folios, new_allocated, consumed_at_recharge, remaining_after, notes, created_by, created_at")
+        .eq("invitation_code_id", lic.id)
+        .order("created_at", { ascending: false })
+        .limit(10);
+
+      if (error) throw error;
+      setRechargeHistory(data || []);
+    } catch (err) {
+      console.error("Error loading folio recharge history:", err);
+      setRechargeError("No se pudo cargar el historial de recargas: " + err.message);
+    } finally {
+      setLoadingRechargeHistory(false);
+    }
+  };
+
+  const handleAddFolios = async (e) => {
+    e.preventDefault();
+    if (!rechargeLicense) return;
+
+    const amount = parseInt(rechargeAmount, 10);
+    if (!Number.isInteger(amount) || amount <= 0) {
+      setRechargeError("Ingresa una cantidad válida mayor a 0.");
+      return;
+    }
+
+    setRecharging(true);
+    setRechargeError("");
+    try {
+      const { data, error } = await supabase.rpc("admin_add_folios", {
+        p_invitation_id: rechargeLicense.id,
+        p_amount: amount,
+        p_notes: rechargeNotes.trim() || null,
+      });
+
+      if (error) throw error;
+
+      setShowRechargeModal(false);
+      setRechargeLicense(null);
+      setRechargeAmount("");
+      setRechargeNotes("");
+      await loadLicenses();
+
+      const prevText =
+        data?.previous_allocated !== null && data?.previous_allocated !== undefined
+          ? formatNumber(data.previous_allocated)
+          : "Ilimitado";
+
+      alert(
+        `Recarga aplicada correctamente.\n\n` +
+          `Asignados anteriores: ${prevText}\n` +
+          `Folios sumados: +${formatNumber(data?.added_folios)}\n` +
+          `Nuevo total asignado: ${formatNumber(data?.new_allocated)}\n` +
+          `Consumidos: ${formatNumber(data?.consumed_folios)}\n` +
+          `Restantes disponibles: ${formatNumber(data?.remaining_folios)}`
+      );
+    } catch (err) {
+      setRechargeError(err.message);
+    } finally {
+      setRecharging(false);
+    }
   };
 
   const handleUpdateLicense = async (e) => {
@@ -227,16 +316,24 @@ export const SuperAdminPortal = () => {
         maxRegisters = parseInt(editLicenseMaxRegisters) || 1;
         if (maxRegisters < 1) throw new Error("El número de cajas debe ser al menos 1");
       }
-      const foliosLimit = editClientAllocatedFolios.trim() !== "" ? parseInt(editClientAllocatedFolios) : null;
+      const updatePayload = {
+        license_type: editLicenseType,
+        max_registers: maxRegisters,
+      };
+
+      if (unlockManualFolios) {
+        const trimmedFolios = editClientAllocatedFolios.trim();
+        const foliosLimit = trimmedFolios !== "" ? parseInt(trimmedFolios, 10) : null;
+        if (foliosLimit !== null && (!Number.isInteger(foliosLimit) || foliosLimit < 0)) {
+          throw new Error("El límite manual de folios debe ser un número entero mayor o igual a 0 (o vacío para ilimitado).");
+        }
+        updatePayload.allocated_folios = foliosLimit;
+      }
 
       // 1. Actualizar el código de invitación
       const { error: codeError } = await supabase
         .from("invitation_codes")
-        .update({ 
-          license_type: editLicenseType, 
-          max_registers: maxRegisters,
-          allocated_folios: foliosLimit
-        })
+        .update(updatePayload)
         .eq("id", editingLicense.id);
 
       if (codeError) throw codeError;
@@ -319,6 +416,34 @@ export const SuperAdminPortal = () => {
       setAdminActionError(err.message);
     } finally {
       setCreatingAdmin(false);
+    }
+  };
+
+  const handleDeleteAdmin = async (adm) => {
+    const currentEmail = session?.user?.email?.toLowerCase() || "";
+    if (adm.email?.toLowerCase() === currentEmail) {
+      alert("No puedes eliminar tu propia cuenta de administrador.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `¿Eliminar al administrador "${adm.email}"?\n\nPerderá el acceso al Portal SuperAdmin de inmediato.`
+    );
+    if (!confirmed) return;
+
+    setDeletingAdminId(adm.id);
+    try {
+      const { error } = await supabase.rpc("admin_remove_super_admin", {
+        p_admin_id: adm.id,
+      });
+
+      if (error) throw error;
+      await loadAdmins();
+      alert(`Administrador ${adm.email} eliminado correctamente.`);
+    } catch (err) {
+      alert("Error al eliminar administrador: " + err.message);
+    } finally {
+      setDeletingAdminId(null);
     }
   };
 
@@ -533,6 +658,7 @@ export const SuperAdminPortal = () => {
                       <th>Fecha de Expiración</th>
                       <th>Licencia</th>
                       <th>Folios (Cons./Asig.)</th>
+                      <th>Restantes</th>
                       <th>Estado</th>
                       <th>Acción</th>
                     </tr>
@@ -589,8 +715,32 @@ export const SuperAdminPortal = () => {
                           <td>
                             {lic.used_by ? (
                               <span style={{ fontSize: "13px", fontWeight: "600" }}>
-                                {lic.consumed_folios} / {lic.allocated_folios !== null ? lic.allocated_folios : "∞"}
+                                {formatNumber(lic.consumed_folios)} / {lic.allocated_folios !== null ? formatNumber(lic.allocated_folios) : "∞"}
                               </span>
+                            ) : (
+                              <span className="sub-text italic">—</span>
+                            )}
+                          </td>
+                          <td>
+                            {lic.used_by ? (
+                              lic.allocated_folios !== null ? (
+                                <span
+                                  style={{
+                                    fontSize: "13px",
+                                    fontWeight: "700",
+                                    color:
+                                      lic.allocated_folios - lic.consumed_folios <= 0
+                                        ? "#dc2626"
+                                        : lic.allocated_folios - lic.consumed_folios <= 100
+                                        ? "#d97706"
+                                        : "#059669",
+                                  }}
+                                >
+                                  {formatNumber(lic.allocated_folios - lic.consumed_folios)}
+                                </span>
+                              ) : (
+                                <span style={{ fontSize: "13px", fontWeight: "600" }}>∞</span>
+                              )
                             ) : (
                               <span className="sub-text italic">—</span>
                             )}
@@ -624,6 +774,16 @@ export const SuperAdminPortal = () => {
                                   ? "Reactivar (30d)"
                                   : "Extender (30d)"}
                               </button>
+                              {lic.used_by && (
+                                <button
+                                  className="reactivate-btn outline"
+                                  title="Recargar Folios de Facturación"
+                                  onClick={() => handleOpenRechargeModal(lic)}
+                                  style={{ padding: "8px 10px" }}
+                                >
+                                  <i className="la la-plus-circle"></i> Folios
+                                </button>
+                              )}
                               <button
                                 className="reactivate-btn outline"
                                 title="Cambiar Licencia"
@@ -664,19 +824,48 @@ export const SuperAdminPortal = () => {
                       <th>Email</th>
                       <th>Fecha de Alta</th>
                       <th>Estado</th>
+                      <th>Acción</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {admins.map((adm) => (
-                      <tr key={adm.id}>
-                        <td>{adm.email}</td>
-                        <td>{new Date(adm.created_at).toLocaleDateString()}</td>
-                        <td>
-                          <div className="status-indicator active"></div>
-                          Autorizado
-                        </td>
-                      </tr>
-                    ))}
+                    {admins.map((adm) => {
+                      const isSelf =
+                        adm.email?.toLowerCase() ===
+                        session?.user?.email?.toLowerCase();
+                      const isDeleting = deletingAdminId === adm.id;
+                      return (
+                        <tr key={adm.id}>
+                          <td>{adm.email}</td>
+                          <td>{new Date(adm.created_at).toLocaleDateString()}</td>
+                          <td>
+                            <div className="status-indicator active"></div>
+                            Autorizado
+                          </td>
+                          <td>
+                            {isSelf ? (
+                              <span className="sub-text italic" style={{ fontSize: "12px" }}>
+                                Sesión actual
+                              </span>
+                            ) : (
+                              <button
+                                className="reactivate-btn outline"
+                                title="Eliminar Administrador"
+                                disabled={isDeleting}
+                                onClick={() => handleDeleteAdmin(adm)}
+                                style={{
+                                  padding: "6px 10px",
+                                  color: "#ef4444",
+                                  borderColor: "rgba(239, 68, 68, 0.45)",
+                                }}
+                              >
+                                <i className="la la-trash"></i>{" "}
+                                {isDeleting ? "Eliminando..." : "Eliminar"}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -933,14 +1122,66 @@ export const SuperAdminPortal = () => {
                 </div>
               )}
               <div className="input-group mt-4">
-                <label>Límite de Folios de Facturación (Dejar vacío para Ilimitado)</label>
+                <label>Límite Histórico de Folios (Ajuste Avanzado)</label>
                 <input
                   type="number"
                   min="0"
-                  placeholder="Ej. 100"
+                  placeholder="Ej. 100 (vacío = Ilimitado)"
                   value={editClientAllocatedFolios}
                   onChange={(e) => setEditClientAllocatedFolios(e.target.value)}
+                  disabled={!unlockManualFolios}
+                  style={{
+                    opacity: unlockManualFolios ? 1 : 0.65,
+                    cursor: unlockManualFolios ? "text" : "not-allowed",
+                  }}
                 />
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    marginTop: "8px",
+                    fontSize: "12px",
+                    fontWeight: "500",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={unlockManualFolios}
+                    onChange={(e) => setUnlockManualFolios(e.target.checked)}
+                    style={{ width: "auto" }}
+                  />
+                  Desbloquear ajuste manual (sobrescribe el total histórico)
+                </label>
+                <div
+                  style={{
+                    backgroundColor: unlockManualFolios ? "#fef2f2" : "#fffbeb",
+                    color: unlockManualFolios ? "#991b1b" : "#92400e",
+                    border: `1px solid ${unlockManualFolios ? "#fecaca" : "#fde68a"}`,
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    marginTop: "8px",
+                    fontSize: "12px",
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {unlockManualFolios ? (
+                    <>
+                      <strong>Advertencia:</strong> Este campo <strong>sobrescribe</strong>{" "}
+                      el límite histórico acumulado (consumidos actuales:{" "}
+                      <strong>{formatNumber(editingLicense.consumed_folios)}</strong>). Para
+                      sumar folios nuevos comprados, usa el botón <strong>+ Folios</strong> en
+                      la tabla principal.
+                    </>
+                  ) : (
+                    <>
+                      Campo bloqueado para evitar sobrescribir el historial. Para agregar un
+                      paquete nuevo de folios, usa el botón <strong>+ Folios</strong> en la
+                      tabla.
+                    </>
+                  )}
+                </div>
               </div>
 
               <div
@@ -996,6 +1237,173 @@ export const SuperAdminPortal = () => {
           </div>
         </div>
       )}
+      {/* Recharge Folios Modal */}
+      {showRechargeModal && rechargeLicense && (() => {
+        const consumed = Number(rechargeLicense.consumed_folios ?? 0);
+        const allocated = rechargeLicense.allocated_folios;
+        const currentRemaining = allocated !== null ? allocated - consumed : null;
+        const parsedAdd = parseInt(rechargeAmount, 10);
+        const validAdd = Number.isInteger(parsedAdd) && parsedAdd > 0 ? parsedAdd : 0;
+        const baseAllocated = allocated !== null ? allocated : consumed;
+        const previewNewAllocated = baseAllocated + validAdd;
+        const previewRemaining = previewNewAllocated - consumed;
+
+        return (
+          <div className="superadmin-modal-overlay">
+            <div className="superadmin-modal glass-panel" style={{ maxWidth: "560px" }}>
+              <h3>Recargar Folios de Facturación</h3>
+              <p className="sub-text">
+                Suma un paquete nuevo para:{" "}
+                <strong>{rechargeLicense.profiles?.store_name || rechargeLicense.code}</strong>
+              </p>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(3, 1fr)",
+                  gap: "10px",
+                  marginTop: "14px",
+                  marginBottom: "14px",
+                }}
+              >
+                <div style={{ padding: "10px", borderRadius: "8px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)" }}>
+                  <div style={{ fontSize: "11px", opacity: 0.75 }}>Asignados</div>
+                  <div style={{ fontSize: "16px", fontWeight: "700" }}>
+                    {allocated !== null ? formatNumber(allocated) : "Ilimitado"}
+                  </div>
+                </div>
+                <div style={{ padding: "10px", borderRadius: "8px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)" }}>
+                  <div style={{ fontSize: "11px", opacity: 0.75 }}>Consumidos</div>
+                  <div style={{ fontSize: "16px", fontWeight: "700" }}>{formatNumber(consumed)}</div>
+                </div>
+                <div style={{ padding: "10px", borderRadius: "8px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)" }}>
+                  <div style={{ fontSize: "11px", opacity: 0.75 }}>Restantes</div>
+                  <div
+                    style={{
+                      fontSize: "16px",
+                      fontWeight: "700",
+                      color: currentRemaining === null ? "inherit" : currentRemaining <= 0 ? "#ef4444" : "#10b981",
+                    }}
+                  >
+                    {currentRemaining !== null ? formatNumber(currentRemaining) : "∞"}
+                  </div>
+                </div>
+              </div>
+
+              <form onSubmit={handleAddFolios}>
+                <div className="input-group">
+                  <label>Folios nuevos a sumar</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Ej. 5000"
+                    value={rechargeAmount}
+                    onChange={(e) => setRechargeAmount(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="input-group">
+                  <label>Nota / Referencia (opcional)</label>
+                  <input
+                    type="text"
+                    placeholder="Ej. Paquete 5,000 folios - Transferencia"
+                    value={rechargeNotes}
+                    onChange={(e) => setRechargeNotes(e.target.value)}
+                  />
+                </div>
+
+                {validAdd > 0 && (
+                  <div
+                    style={{
+                      backgroundColor: "#ecfdf5",
+                      color: "#065f46",
+                      border: "1px solid #a7f3d0",
+                      padding: "12px 14px",
+                      borderRadius: "8px",
+                      marginTop: "12px",
+                      fontSize: "13px",
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <strong>Vista previa al guardar:</strong>
+                    <br />
+                    Nuevo total asignado:{" "}
+                    <strong>{formatNumber(previewNewAllocated)}</strong> ({allocated !== null ? formatNumber(allocated) : `${formatNumber(consumed)} (base)`} + {formatNumber(validAdd)})
+                    <br />
+                    Folios restantes para facturar:{" "}
+                    <strong>{formatNumber(previewRemaining)}</strong>
+                  </div>
+                )}
+
+                {rechargeError && (
+                  <div className="superadmin-error" style={{ marginTop: "12px" }}>
+                    {rechargeError}
+                  </div>
+                )}
+
+                <div className="modal-actions mt-4">
+                  <button
+                    type="button"
+                    className="superadmin-btn outline"
+                    onClick={() => setShowRechargeModal(false)}
+                    disabled={recharging}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="superadmin-btn primary-gold"
+                    disabled={recharging || validAdd <= 0}
+                  >
+                    {recharging ? "Recargando..." : "Sumar Folios"}
+                  </button>
+                </div>
+              </form>
+
+              <div style={{ marginTop: "18px", borderTop: "1px solid rgba(255,255,255,0.12)", paddingTop: "12px" }}>
+                <div style={{ fontSize: "13px", fontWeight: "600", marginBottom: "8px" }}>
+                  Historial reciente de recargas
+                </div>
+                {loadingRechargeHistory ? (
+                  <p className="sub-text" style={{ fontSize: "12px" }}>Cargando historial...</p>
+                ) : rechargeHistory.length === 0 ? (
+                  <p className="sub-text" style={{ fontSize: "12px" }}>Sin recargas registradas todavía.</p>
+                ) : (
+                  <div style={{ maxHeight: "150px", overflowY: "auto", fontSize: "12px" }}>
+                    {rechargeHistory.map((h) => (
+                      <div
+                        key={h.id}
+                        style={{
+                          padding: "8px 0",
+                          borderBottom: "1px solid rgba(255,255,255,0.08)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: "10px",
+                        }}
+                      >
+                        <div>
+                          <strong style={{ color: "#10b981" }}>+{formatNumber(h.added_folios)}</strong>{" "}
+                          <span>
+                            ({h.previous_allocated !== null ? formatNumber(h.previous_allocated) : "∞"} → {formatNumber(h.new_allocated)})
+                          </span>
+                          {h.notes && (
+                            <div style={{ opacity: 0.75, marginTop: "2px" }}>{h.notes}</div>
+                          )}
+                        </div>
+                        <div style={{ textAlign: "right", whiteSpace: "nowrap", opacity: 0.75 }}>
+                          <div>{new Date(h.created_at).toLocaleDateString("es-MX")}</div>
+                          <div>Rest: {formatNumber(h.remaining_after)}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
