@@ -23,6 +23,7 @@ export const SuperAdminPortal = () => {
   const [newClientMaxRegisters, setNewClientMaxRegisters] = useState(1);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [deletingLicenseId, setDeletingLicenseId] = useState(null);
 
   // Edit License state
   const [showEditLicenseModal, setShowEditLicenseModal] = useState(false);
@@ -377,6 +378,50 @@ export const SuperAdminPortal = () => {
       loadLicenses();
     } catch (err) {
       alert("Error al reactivar: " + err.message);
+    }
+  };
+
+  const handleDeleteLicense = async (lic) => {
+    const label = lic.profiles?.store_name
+      ? `${lic.profiles.store_name} (${lic.code})`
+      : lic.code;
+
+    if (lic.used_by) {
+      const foliosNote =
+        Number(lic.consumed_folios ?? 0) > 0
+          ? `\nATENCIÓN: Tiene ${formatNumber(lic.consumed_folios)} folios consumidos registrados.`
+          : "";
+      const typed = window.prompt(
+        `Vas a eliminar la licencia del cliente "${label}" del directorio SuperAdmin.\n` +
+          `Esto elimina el código de licencia y su historial de recargas de folios (sus ventas, facturas y perfil histórico NO se borran).` +
+          `${foliosNote}\n\n` +
+          `Para confirmar, escribe exactamente el código: ${lic.code}`
+      );
+      if (typed === null) return;
+      if (typed.trim().toUpperCase() !== lic.code.toUpperCase()) {
+        alert("Confirmación cancelada: el código no coincide.");
+        return;
+      }
+    } else {
+      const confirmed = window.confirm(
+        `¿Eliminar el código sin registrar "${lic.code}" del directorio SuperAdmin?`
+      );
+      if (!confirmed) return;
+    }
+
+    setDeletingLicenseId(lic.id);
+    try {
+      const { error } = await supabase.rpc("admin_delete_invitation_code", {
+        p_invitation_id: lic.id,
+      });
+
+      if (error) throw error;
+      await loadLicenses();
+      alert(`Cliente / licencia "${lic.code}" eliminado correctamente del directorio.`);
+    } catch (err) {
+      alert("Error al eliminar licencia: " + err.message);
+    } finally {
+      setDeletingLicenseId(null);
     }
   };
 
@@ -791,6 +836,19 @@ export const SuperAdminPortal = () => {
                                 style={{ padding: "8px" }}
                               >
                                 <i className="la la-edit"></i>
+                              </button>
+                              <button
+                                className="reactivate-btn outline"
+                                title="Eliminar Cliente / Licencia"
+                                disabled={deletingLicenseId === lic.id}
+                                onClick={() => handleDeleteLicense(lic)}
+                                style={{
+                                  padding: "8px",
+                                  color: "#ef4444",
+                                  borderColor: "rgba(239, 68, 68, 0.45)",
+                                }}
+                              >
+                                <i className="la la-trash"></i>
                               </button>
                             </div>
                           </td>
